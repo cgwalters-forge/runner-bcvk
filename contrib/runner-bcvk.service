@@ -1,0 +1,20 @@
+# systemd user unit: copy to ~/.config/systemd/user/, put the configuration
+# in ~/.config/runner-bcvk/config.json, and run
+#   systemctl --user enable --now runner-bcvk
+#   loginctl enable-linger
+[Unit]
+Description=GitHub Actions jobs in throwaway bcvk VMs
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=%h/.local/bin/runner-bcvk --config %E/runner-bcvk/config.json
+Restart=on-failure
+RestartSec=30
+# SIGTERM lets running jobs finish: give it more than shutdown_timeout
+# (30m by default) plus a minute for the VMs to stop.
+TimeoutStopSec=35min
+KillMode=mixed
+
+[Install]
+WantedBy=default.target
