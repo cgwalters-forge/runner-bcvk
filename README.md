@@ -4,7 +4,7 @@
 
 Run GitHub Actions jobs on your own Linux machine, each in a clean virtual machine that is thrown away afterwards. It combines GitHub's [scale set client](https://github.com/actions/scaleset) with [`bcvk ephemeral`](https://github.com/bootc-dev/bcvk), which boots a bootc container image as a stateless VM without root.
 
-Status: design. A spike ran three jobs at once this way ([result](https://github.com/cgwalters-forge/tracker/issues/2183#issuecomment-7792417378)); nothing here is implemented yet.
+Status: design. A spike ran three jobs at once this way ([result](https://github.com/cgwalters-forge/tracker/issues/2183#issuecomment-7792417378)); so far `runner-bcvk --config FILE` only reads its configuration and prints the scale sets it would offer.
 
 ## How a job runs
 
@@ -15,18 +15,24 @@ Status: design. A spike ran three jobs at once this way ([result](https://github
 
 ## Sizes
 
-Each size is its own scale set, named after a bcvk instance type. A workflow picks one with its label:
+Each size is its own scale set, named `PREFIX.bcvk-TYPE`: a prefix from the configuration that says whose machine it is, and a bcvk instance type. A workflow picks one with that label, for example on a machine with the prefix `cgwalters`:
 
 ```yaml
-runs-on: bcvk-u1.large
+runs-on: cgwalters.bcvk-u1.large
 ```
 
 | Label | vCPUs | Memory |
 | --- | --- | --- |
-| `bcvk-u1.large` | 2 | 8 GiB |
-| `bcvk-u1.xlarge` | 4 | 16 GiB |
+| `cgwalters.bcvk-u1.large` | 2 | 8 GiB |
+| `cgwalters.bcvk-u1.xlarge` | 4 | 16 GiB |
 
-The configuration lists the sizes to offer; any type `bcvk ephemeral run --itype` accepts will do. Memory and work disk also have defaults there.
+The configuration lists the sizes to offer; any type `bcvk ephemeral run --itype` accepts will do. Memory and work disk will also have defaults there. It is a JSON file:
+
+```json
+{"prefix": "cgwalters", "sizes": ["u1.large", "u1.xlarge"]}
+```
+
+The launcher refuses an empty prefix or one with characters other than letters, digits, `-` and `_`, an unknown or repeated size and an unknown key.
 
 All sizes share one budget of CPUs and memory for the machine. The capacity each scale set reports to GitHub is its running VMs plus how many more would fit. Two sizes can each be given a job for the same free space, so the launcher checks the shared budget again before it boots, and starts waiting jobs in the order they arrived. A large job is therefore not overtaken forever by small ones.
 
@@ -34,7 +40,7 @@ All sizes share one budget of CPUs and memory for the machine. The capacity each
 
 - **One job per VM.** A VM is never reused, whatever the job's result.
 - **Private repositories only.** Scale sets are registered in an organization runner group that public repositories can't use. The launcher refuses to start if it can't confirm that.
-- **No local network.** VMs get their own podman network. Rules outside the VM reject private, link-local and carrier-grade NAT addresses, for IPv4 and IPv6. The launcher loads and checks the rules before each boot, and boots nothing if that fails.
+- **No local network.** VMs get their own rootless Podman network. Rules outside the VM block private, link-local, carrier-grade NAT, loopback, benchmarking, multicast, reserved and "this network" destinations, the host's own addresses, and any further IPv4 ranges it is given (so far only with the self-test's `--block`), since a local network can use public addresses. Only DNS may reach the bridge's resolver. Local DNS names may still resolve through it, but connections to the addresses they resolve to fail if those are blocked. IPv6 is disabled on the network until it can be verified, and only untagged IPv4 and ARP frames pass. The rules act before pasta or slirp4netns translate addresses to the host, so the launcher refuses Podman network options it doesn't know to be harmless. It loads and checks the rules before each boot, and boots nothing if that fails.
 - **Nothing of the host inside.** The only host paths a VM sees are its image, its config directory and its work disk: never a home directory or the host's container storage.
 - **The credential stays out of reach.** The launcher uses a GitHub App whose only permission is the organization's self-hosted runners (read and write). Its key is readable by the launcher, not by the user that runs the VMs, and is never passed to a VM or logged.
 
@@ -42,12 +48,29 @@ All sizes share one budget of CPUs and memory for the machine. The capacity each
 
 - The VM's exit is what frees its space, not a message from GitHub. A VM that dies before taking a job must not hold its slot.
 - A VM that gets no job within a few minutes is stopped, and every VM has a maximum lifetime.
-- On start, the launcher reuses its existing scale sets and removes leftover VMs, disks and configs of its own.
+- On start, the launcher reuses its existing scale sets and removes leftover VMs, disks and configs of its own. Its VMs, Podman networks and their rules carry a `runner-bcvk` label, and it removes only what has that label, rules only once their network is gone. This assumes one launcher per user.
 - On SIGTERM it stops accepting jobs and lets running ones finish, up to a limit.
 
 ## Image
 
 The VM image is an input: a bootc image with the GitHub runner and a unit that starts it from `/run/virtiofs-mnt-runner-config/github-jitconfig` and powers off afterwards. The first is the [runner VM of atomic-linux-sandbox](https://github.com/cgwalters-forge/atomic-linux-sandbox#runner-vm-experimental).
+
+### Network self-test
+
+On a workstation with KVM, `bcvk`, rootless Podman with Netavark, and `nft` on
+the path, run `runner-bcvk self-test --keeper-image LOCAL_IMAGE --image VM_IMAGE`,
+with `--block PREFIX` for each further range to block.
+Both images must be local. The keeper image must have `sleep`. Use a bootc VM
+image with SSH and `curl` that stays up without runner credentials. The test
+boots one disposable VM, checks that it can reach GitHub over HTTPS, and
+checks that the firewall drops its connection to a private address. It
+reports that IPv6 is disabled on the Podman network. The regular checks use
+fake commands and do not need KVM. One of them loads the real rules with `nft`
+on a test bridge in an unprivileged user and network namespace and checks
+which frames pass; it is skipped where `nft` or such namespaces are missing.
+Neither runs `nft` in Podman's namespace under SELinux, which keeps `nft`
+from using pipes made outside it, so on a host with SELinux enforcing the
+self-test is the check that the rules load and read back.
 
 ## Not planned
 
