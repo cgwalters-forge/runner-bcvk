@@ -15,16 +15,16 @@ Status: design. A spike ran three jobs at once this way ([result](https://github
 
 ## Sizes
 
-Each size is its own scale set, named after a bcvk instance type. A workflow picks one with its label:
+Each size is its own scale set, named `PREFIX.bcvk-TYPE`: a prefix from the configuration that says whose machine it is, and a bcvk instance type. A workflow picks one with that label, for example on a machine with the prefix `cgwalters`:
 
 ```yaml
-runs-on: bcvk-u1.large
+runs-on: cgwalters.bcvk-u1.large
 ```
 
 | Label | vCPUs | Memory |
 | --- | --- | --- |
-| `bcvk-u1.large` | 2 | 8 GiB |
-| `bcvk-u1.xlarge` | 4 | 16 GiB |
+| `cgwalters.bcvk-u1.large` | 2 | 8 GiB |
+| `cgwalters.bcvk-u1.xlarge` | 4 | 16 GiB |
 
 The configuration lists the sizes to offer; any type `bcvk ephemeral run --itype` accepts will do. Memory and work disk also have defaults there.
 
