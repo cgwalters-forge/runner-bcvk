@@ -1,0 +1,78 @@
+# Review-only dispatch caller, from cgwalters-forge/tracker's
+# docs/review-dispatch.md; keep it identical to that block.
+name: dispatch
+run-name: ${{ inputs.kind }} ${{ inputs.repo }}#${{ inputs.item }} ${{ inputs.head }} (${{ inputs.pool }})
+
+on:
+  workflow_dispatch:
+    inputs:
+      task:
+        description: Not used; the pinned wrapper owns the review task
+        type: string
+        required: true
+      repo:
+        description: Public target repository, OWNER/NAME
+        type: string
+        required: true
+      item:
+        description: Pull request number in repo
+        type: string
+        required: true
+      kind:
+        description: Only review
+        type: choice
+        options: [review]
+        required: true
+      head:
+        description: Required exact lowercase 40-hex expected PR head
+        type: string
+        required: true
+      pool:
+        description: Required key in trusted REVIEW_POOLS, resolved only by the pinned wrapper
+        type: string
+        required: true
+
+permissions: {}
+concurrency:
+  group: dispatch-${{ inputs.kind }}-${{ inputs.repo }}-${{ inputs.item }}
+  cancel-in-progress: false
+
+jobs:
+  # Threat: a manual/producer review dispatch could start duplicate, unpaced
+  # inference while legacy events remain authoritative. Only a trusted repo
+  # variable can activate this route; dispatch inputs cannot override it.
+  review-gate:
+    if: ${{ inputs.kind == 'review' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 1
+    permissions: {}
+    steps:
+      - name: Validate dormant review route
+        env:
+          ACTIVATION: ${{ vars.REVIEW_DISPATCH }}
+          HEAD: ${{ inputs.head }}
+        run: |
+          node -e '
+          if (process.env.ACTIVATION !== "enabled") throw Error("ordinary reviews are disabled");
+          if (!/^[0-9a-f]{40}$/.test(process.env.HEAD) || process.env.HEAD.length !== 40) throw Error("review requires exact expected head");
+          '
+
+  review:
+    needs: review-gate
+    if: ${{ inputs.kind == 'review' }}
+    # Immutable wrapper, not a release tag.
+    uses: cgwalters-forge/actions/.github/workflows/cgwalters-agentic-job.yml@078f8ac268019a6801dbbd5de45f131f7f0a070d
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+      actions: read
+      id-token: write
+    with:
+      kind: review
+      repo: ${{ inputs.repo }}
+      item: ${{ inputs.item }}
+      head: ${{ inputs.head }}
+      pool: ${{ inputs.pool }}
+      task: Review the expected head using base-owned policy.
+    # No secrets: publication uses this base repository's job token.
